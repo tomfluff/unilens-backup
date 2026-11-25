@@ -146,6 +146,16 @@ def summarize(ev: dict) -> str:
         n = f" {ev['n']}" if ev.get("n") else ""
         return f'{ev.get("kind")}{n}: "{_short(ev.get("text"), 40)}" → {_short(ev.get("result"), 60)}'
     if kind == "mic":
+        # live: how long after the press the mic heard (P06's first words); level:
+        # the recording's loudest moment, and whether it passed the pause check's level
+        if ev.get("action") == "live":
+            device = f", {ev['device']} mic" if ev.get("device") else ""
+            return f"mic live {ev.get('waitMs')} ms after the press ({ev.get('engine')}{device})"
+        if ev.get("action") == "level":
+            if ev.get("peak") is None:
+                return "mic level not measured"
+            said = "speech heard" if ev.get("speech") else "no speech heard"
+            return f"mic peak level {ev.get('peak')} ({said})"
         heard = f' heard "{_short(ev.get("heard"), 60)}"' if ev.get("heard") else ""
         return f"mic {ev.get('action')}{heard}"
     if kind == "transcript":

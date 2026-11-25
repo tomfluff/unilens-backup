@@ -139,3 +139,23 @@ def test_the_export_sums_the_tokens_and_counts_fallbacks(client, tmp_path):
     md = (tmp_path / "o" / "P00-session-2.md").read_text(encoding="utf-8")
     assert "12000 in, 9000 cached, 300 out, 120 reasoning (follow-up)" in md
     assert "read aloud by the browser's voice" in md
+
+
+def test_mic_live_and_level_lines():
+    """The mic's live and level events (P06, session 2) read as plain lines."""
+    live = {
+        "type": "mic",
+        "action": "live",
+        "waitMs": 13600,
+        "engine": "server",
+        "device": "headset",
+    }
+    assert (
+        study_export.summarize(live)
+        == "mic live 13600 ms after the press (server, headset mic)"
+    )
+    level = {"type": "mic", "action": "level", "peak": 0.004, "speech": False}
+    assert study_export.summarize(level) == "mic peak level 0.004 (no speech heard)"
+    assert study_export.summarize({"type": "mic", "action": "start"}) == "mic start"
+    unmeasured = {"type": "mic", "action": "level", "peak": None, "speech": None}
+    assert study_export.summarize(unmeasured) == "mic level not measured"

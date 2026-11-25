@@ -22,7 +22,7 @@ import { initFacilitator, startChosenPreset } from "./presets";
 import { forgetForReset } from "./restore";
 import { initSettings } from "./SettingsPanel";
 import { initSettingsLog } from "./settingsLog";
-import { setSpeechBackend } from "./speech";
+import { setSpeechBackend, unlockAudioOnPress } from "./speech";
 import { initStudyLog, logEvent, pageAddress, studyIds } from "./studyLog";
 import { UnilensClient } from "./UnilensClient";
 import { UnilensRoot } from "./UnilensRoot";
@@ -81,6 +81,8 @@ export function init(options: InitOptions = {}) {
     initClickMarks();
     initSettings(unilens.getBackend());
     setSpeechBackend(unilens.getBackend());
+    // Safari: an automatic reading plays only in audio a press started
+    unlockAudioOnPress();
     initFacilitator({
         // nothing is saved from now on, and the kept conversation is deleted
         forgetConversation: () => {
