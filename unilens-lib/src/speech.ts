@@ -93,7 +93,7 @@ function speakNative(text: string, mine: number, reason = "unknown") {
     speechSynthesis.speak(u);
 }
 
-/** a reading played with WebAudio: its context, its scheduled pieces, its stream */
+/** a reading played with WebAudio: the shared context, its scheduled pieces, its stream */
 interface Player {
     ctx: AudioContext;
     abort: AbortController;
@@ -102,6 +102,9 @@ interface Player {
     done: boolean;
 }
 let player: Player | null = null;
+/** the reading was paused (the shared context suspended on purpose): a press
+ *  elsewhere doesn't play it again, and a stop or a new reading does */
+let paused = false;
 
 /** audio held before the first sound, and gathered into each piece after it, s */
 const START_S = 0.3;
@@ -117,8 +120,60 @@ function closePlayer(p: Player) {
         }
     }
     p.sources.clear();
-    void p.ctx.close().catch(() => undefined);
+    // the shared context stays open for the next reading; a paused one plays again
+    // (asked even while the pause is still taking effect: the two run in order)
+    if (paused) {
+        paused = false;
+        void p.ctx.resume().catch(() => undefined);
+    }
     if (player === p) player = null;
+}
+
+/**
+ * One AudioContext for every reading. Safari starts a context only inside a press:
+ * one made for an automatic reading, seconds after the Send press, stayed silent, and
+ * the browser's voice read instead (P04 and P06, session 2). Started once in a press,
+ * it keeps playing. Every press on the page starts it if it isn't running (the first
+ * press, or iOS interrupting it while the page was in the background). Not handled:
+ * a context that says it runs while its clock stands still (iOS, reported in WebKit
+ * bug 276016) stays silent until the page is reloaded.
+ */
+let shared: AudioContext | null = null;
+function audio(): AudioContext {
+    const AC =
+        window.AudioContext ??
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+    // interrupted (iOS took the audio): a new one, which a press can start; (a test
+    // swaps the browser's AudioContext for its own)
+    const state = shared?.state as string | undefined;
+    // (one still playing a reading is kept: a press resumes it, or Stop ends it)
+    const stale = state === "interrupted" && player?.ctx !== shared;
+    if (!shared || state === "closed" || stale || shared.constructor !== AC) {
+        if (state === "interrupted")
+            void shared?.close().catch(() => undefined);
+        shared = new AC();
+    }
+    return shared;
+}
+
+const PRESSES = ["pointerdown", "pointerup", "click", "keydown", "touchend"];
+/** start the shared audio in the page's presses (called once, at init) */
+export function unlockAudioOnPress() {
+    function unlock() {
+        if (paused) return; // the reader's own pause: Play resumes it
+        let ctx: AudioContext;
+        try {
+            ctx = audio();
+        } catch {
+            // no WebAudio here: the browser's voice reads
+            for (const e of PRESSES)
+                document.removeEventListener(e, unlock, true);
+            return;
+        }
+        if (ctx.state !== "running") void ctx.resume().catch(() => undefined);
+    }
+    for (const e of PRESSES) document.addEventListener(e, unlock, true);
 }
 
 /**
@@ -137,9 +192,10 @@ export async function speak(text: string, onState?: (s: SpeechState) => void) {
     const plain = toSpeakable(text);
     let ctx: AudioContext;
     try {
-        // made now, inside the press that asked for it: browsers let audio start only
-        // from a person's gesture
-        ctx = new AudioContext();
+        // started now too, in case this is the press that asked for it: browsers let
+        // audio start only from a person's gesture (asked even when it says it runs:
+        // a pause may still be taking effect)
+        ctx = audio();
         void ctx.resume().catch(() => undefined);
     } catch {
         speakNative(text, mine, "no audio context");
@@ -297,8 +353,8 @@ export async function speakSample(
     const key = JSON.stringify(body);
     let ctx: AudioContext;
     try {
-        // made now, inside the press: browsers let audio start only from a gesture
-        ctx = new AudioContext();
+        // started now too, inside the press: browsers let audio start only from a gesture
+        ctx = audio();
         void ctx.resume().catch(() => undefined);
     } catch {
         speakNative(text, mine, "no audio context");
@@ -438,7 +494,9 @@ export function stopSpeaking() {
 
 /** hold the reading where it is; resumeSpeaking carries on from there */
 export function pauseSpeaking() {
-    if (player && player.ctx.state === "running") {
+    // our own pause, not the context's state: a suspend takes effect a moment later
+    if (player && !paused) {
+        paused = true;
         void player.ctx.suspend();
         setStateSafe("paused");
     } else if (audioEl && !audioEl.paused) {
@@ -451,7 +509,8 @@ export function pauseSpeaking() {
 }
 
 export function resumeSpeaking() {
-    if (player && player.ctx.state === "suspended") {
+    if (player && paused) {
+        paused = false;
         void player.ctx.resume();
         setStateSafe("playing");
     } else if (audioEl?.paused) {
@@ -480,6 +539,7 @@ type RecognitionCtor = new () => {
     }) => void;
     onend: () => void;
     onerror: () => void;
+    onaudiostart?: () => void;
     start: () => void;
     stop: () => void;
     abort?: () => void;
@@ -495,29 +555,75 @@ function recognitionCtor(): RecognitionCtor | null {
 
 export const sttSupported = recognitionCtor() != null;
 
+/** the kind of mic, for the log: not its name, which can carry its owner's ("Ken's
+ *  AirPods"). A virtual one (Zoom's, a loopback) would explain a message that heard
+ *  nothing */
+export function micKind(label: string): string {
+    const l = label.toLowerCase();
+    if (!l) return "unknown";
+    if (
+        /zoom|teams|blackhole|loopback|soundflower|virtual|vb-audio|cable/.test(
+            l,
+        )
+    )
+        return "virtual";
+    if (/airpods|bluetooth|hands-free|headset|headphone|buds/.test(l))
+        return "headset";
+    if (/usb/.test(l)) return "usb";
+    if (/built-in|internal|macbook|imac|内蔵|array/.test(l)) return "built-in";
+    return "other";
+}
+
+/** the mic went live this long after the press: words said before it are lost
+ *  (P06's first words, session 2) */
+function logLive(pressed: number, fields: Record<string, unknown>) {
+    logEvent("mic", {
+        action: "live",
+        waitMs: Math.round(performance.now() - pressed),
+        ...fields,
+    });
+}
+
 /**
  * Start listening; transcript goes to onResult as it firms up, onEnd fires once when
  * recognition stops (silence, stop() or an error: Chrome fires error then end).
  * Returns a stop function, or null if unsupported. stop(true) cancels: nothing is
- * delivered and onEnd never fires (the chat closed mid-sentence).
+ * delivered and onEnd never fires (the chat closed mid-sentence). onLive fires once,
+ * when the browser starts hearing (after its permission prompt, the first time).
  */
 export function listen(
     onResult: (transcript: string) => void,
     onEnd: () => void,
     lang?: string,
+    onLive?: () => void,
 ): ((cancel?: boolean) => void) | null {
     const Ctor = recognitionCtor();
     if (!Ctor) return null;
+    const pressed = performance.now();
     const rec = new Ctor();
     rec.lang = lang || navigator.language || "en-US";
     rec.interimResults = true;
+    let live = false;
+    let done = false;
+    /** Stop was pressed: the end is on its way, and the mic says nothing more */
+    let stopping = false;
+    const goLive = () => {
+        if (live || done || stopping) return;
+        live = true;
+        logLive(pressed, { engine: "browser" });
+        onLive?.();
+    };
+    // audiostart, not start: Chrome and Safari fire start while the mic is still
+    // being set up
+    rec.onaudiostart = goLive;
     rec.onresult = (e) => {
+        if (done) return; // cancelled: a late transcript changes nothing
+        goLive(); // a browser without audiostart: words mean it hears
         let text = "";
         for (let i = 0; i < e.results.length; i++)
             text += e.results[i][0].transcript;
         onResult(text);
     };
-    let done = false;
     const end = () => {
         if (done) return;
         done = true;
@@ -527,6 +633,7 @@ export function listen(
     rec.onerror = end;
     rec.start();
     return (cancel = false) => {
+        stopping = true;
         if (!cancel) return rec.stop();
         done = true;
         if (rec.abort) rec.abort();
@@ -564,6 +671,9 @@ export interface VoiceOptions {
     onTranscribing?: () => void;
     /** the recording could not be heard or turned into text */
     onError?: (detail: string) => void;
+    /** the mic is live: what is said from now on is heard (the chime and "Recording"
+     *  wait for it, P06) */
+    onLive?: () => void;
 }
 
 /** a voice message by whichever engine the settings and the browser allow */
@@ -575,7 +685,7 @@ export function listenVoice(
     opts: VoiceOptions,
 ): ((cancel?: boolean) => void) | null {
     const how = voiceEngine(opts.engine);
-    if (how === "browser") return listen(onResult, onEnd, lang);
+    if (how === "browser") return listen(onResult, onEnd, lang, opts.onLive);
     if (how === "server") return record(onResult, onEnd, lang, opts);
     return null;
 }
@@ -599,6 +709,12 @@ function record(
     let recorder: MediaRecorder | null = null;
     let ctx: AudioContext | null = null;
     let timer: number | undefined;
+    const pressed = performance.now();
+    /** the loudest moment of the recording (RMS), for the log: did the voice reach
+     *  the mic at all (P06's message heard nothing) */
+    let peak = 0;
+    let spoke = false;
+    let measured = false;
     const aborter = new AbortController();
     const chunks: Blob[] = [];
     const finish = (stopped = false) => {
@@ -644,12 +760,33 @@ function record(
                 type ? { mimeType: type } : undefined,
             );
             recorder = rec;
+            // live once the recorder collects: its start event, or its first data
+            let live = false;
+            const goLive = () => {
+                // a start event queued behind a Stop says nothing
+                if (live || cancelled || rec.state !== "recording") return;
+                live = true;
+                logLive(pressed, {
+                    engine: "server",
+                    device: micKind(s.getAudioTracks?.()[0]?.label ?? ""),
+                });
+                opts.onLive?.();
+            };
+            rec.onstart = goLive;
             rec.ondataavailable = (e) => {
+                // not the last, empty piece a stop delivers
+                if (e.data.size && rec.state === "recording") goLive();
                 if (e.data.size) chunks.push(e.data);
             };
             rec.onstop = async () => {
                 release();
                 if (cancelled) return;
+                // null: the level couldn't be measured here
+                logEvent("mic", {
+                    action: "level",
+                    peak: measured ? Math.round(peak * 1000) / 1000 : null,
+                    speech: measured ? spoke : null,
+                });
                 const blob = new Blob(chunks, {
                     type: rec.mimeType || type || "audio/webm",
                 });
@@ -684,9 +821,10 @@ function record(
             };
             rec.start(250);
             const started = performance.now();
-            // a pause ends the message: once speech was heard, pauseMs() under the level
+            // the voice's level: a pause ends the message (once speech was heard,
+            // pauseMs() under the level), and the log keeps its peak
             let level: (() => number) | null = null;
-            if (opts.endOnPause) {
+            try {
                 ctx = new AudioContext();
                 void ctx.resume();
                 const an = ctx.createAnalyser();
@@ -699,17 +837,31 @@ function record(
                     for (const v of buf) sum += v * v;
                     return Math.sqrt(sum / buf.length);
                 };
+            } catch (err) {
+                // without the pause check the message can't end on a pause; the peak
+                // alone isn't worth losing the message for
+                if (opts.endOnPause) throw err;
+                void ctx?.close().catch(() => {});
+                ctx = null;
             }
-            let spoke = false;
             let quietSince = 0;
             timer = window.setInterval(() => {
                 const now = performance.now();
                 if (now - started > MAX_MESSAGE_MS) return stop();
                 if (!level) return;
-                if (level() > SPEAKING_RMS) {
+                // counted once the meter runs (a suspended one reads zeros): a stop
+                // before then says nothing
+                if (ctx?.state !== "running") {
+                    quietSince = 0; // unmeasured time isn't a pause
+                    return;
+                }
+                const v = level();
+                measured = true;
+                peak = Math.max(peak, v);
+                if (v > SPEAKING_RMS) {
                     spoke = true;
                     quietSince = 0;
-                } else if (spoke) {
+                } else if (spoke && opts.endOnPause) {
                     quietSince ||= now;
                     if (now - quietSince > pauseMs()) stop();
                 }

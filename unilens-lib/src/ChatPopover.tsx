@@ -708,6 +708,8 @@ export default function ChatPopover({
         heard.current = "";
         /** the server could not turn the recording into text: already said, once */
         let failed = false;
+        /** the message ended: a late "live" says nothing */
+        let ended = false;
         const stop = listenVoice(
             (transcript) => {
                 heard.current = transcript;
@@ -716,6 +718,7 @@ export default function ChatPopover({
                 setStatus(transcript);
             },
             (stopped) => {
+                ended = true;
                 setListening(false);
                 const text = heard.current.trim();
                 heard.current = "";
@@ -760,6 +763,13 @@ export default function ChatPopover({
                     });
                     act("error", T.sNotTranscribed);
                 },
+                // the chime and "Recording" once the mic hears, not at the press: the
+                // browser may still be asking for the mic, and words said before are
+                // lost (P06, session 2)
+                onLive: () => {
+                    if (!ended)
+                        act("micOn", auto ? T.sRecording : T.sListening);
+                },
             },
         );
         if (stop) {
@@ -770,7 +780,7 @@ export default function ChatPopover({
             });
             stopListenRef.current = stop;
             setListening("voice");
-            act("micOn", auto ? T.sRecording : T.sListening);
+            act("press", T.sMicStarting);
         }
     }
 

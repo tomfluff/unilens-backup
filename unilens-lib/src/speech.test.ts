@@ -2,12 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { updateSetting } from "./settings";
 import {
     listen,
+    micKind,
     pauseSpeaking,
     resumeSpeaking,
     speak,
     speakSample,
     stopSpeaking,
+    unlockAudioOnPress,
 } from "./speech";
+
+/** the study log's events, kept for the test to read */
+const logged = vi.hoisted(() => [] as Record<string, unknown>[]);
+vi.mock("./studyLog", () => ({
+    logEvent: (type: string, fields: Record<string, unknown> = {}) =>
+        logged.push({ type, ...fields }),
+    studyUrl: (u: string) => u,
+}));
 
 /** a stand-in for the browser's SpeechRecognition that the test drives by hand */
 class FakeRecognition {
@@ -55,6 +65,85 @@ describe("listen", () => {
         // whatever the browser fires after an abort, nothing is sent
         FakeRecognition.last.onend();
         expect(onEnd2).not.toHaveBeenCalled();
+    });
+
+    it("says it is live once the browser starts hearing, not at the press", () => {
+        w.SpeechRecognition = FakeRecognition;
+        logged.length = 0;
+        const onLive = vi.fn();
+        listen(
+            () => {},
+            () => {},
+            "en",
+            onLive,
+        );
+        expect(onLive).not.toHaveBeenCalled();
+        const rec = FakeRecognition.last as unknown as {
+            onstart?: () => void;
+            onaudiostart: () => void;
+        };
+        // start comes while the mic is still being set up: not yet
+        rec.onstart?.();
+        expect(onLive).not.toHaveBeenCalled();
+        rec.onaudiostart();
+        rec.onaudiostart();
+        expect(onLive).toHaveBeenCalledTimes(1);
+        expect(logged).toEqual([
+            expect.objectContaining({
+                type: "mic",
+                action: "live",
+                engine: "browser",
+            }),
+        ]);
+        // a browser without the start events: the first words say it hears
+        const onLive2 = vi.fn();
+        listen(
+            () => {},
+            () => {},
+            "en",
+            onLive2,
+        );
+        FakeRecognition.last.onresult({ results: [[{ transcript: "hi" }]] });
+        expect(onLive2).toHaveBeenCalledTimes(1);
+    });
+
+    it("says nothing more once Stop is pressed, and drops a transcript after a cancel", () => {
+        w.SpeechRecognition = FakeRecognition;
+        const onLive = vi.fn();
+        const stop = listen(
+            () => {},
+            () => {},
+            "en",
+            onLive,
+        );
+        const rec = FakeRecognition.last as unknown as {
+            stop: ReturnType<typeof vi.fn>;
+            onaudiostart: () => void;
+        };
+        // this browser's end comes later than the stop
+        rec.stop.mockImplementation(() => {});
+        stop?.();
+        rec.onaudiostart();
+        expect(onLive).not.toHaveBeenCalled();
+
+        const onResult = vi.fn();
+        const cancel = listen(onResult, () => {}, "en");
+        cancel?.(true);
+        FakeRecognition.last.onresult({ results: [[{ transcript: "late" }]] });
+        expect(onResult).not.toHaveBeenCalled();
+    });
+});
+
+describe("the mic's kind, for the log", () => {
+    it("names the kind, never the owner", () => {
+        expect(micKind("Ken's AirPods Pro")).toBe("headset");
+        expect(micKind("ZoomAudioDevice")).toBe("virtual");
+        expect(micKind("Default - MacBook Pro Microphone (Built-in)")).toBe(
+            "built-in",
+        );
+        expect(micKind("Yeti Stereo Microphone (USB Audio)")).toBe("usb");
+        expect(micKind("")).toBe("unknown");
+        expect(micKind("Ken's mic")).toBe("other");
     });
 });
 
@@ -126,7 +215,7 @@ describe("speakSample", () => {
             pause: vi.fn(),
         });
         vi.stubGlobal("SpeechSynthesisUtterance", class {});
-        vi.stubGlobal("AudioContext", FakeAudioContext);
+        vi.stubGlobal("AudioContext", class extends FakeAudioContext {});
         const fetcher = vi.fn(async () => pcm(4800));
         vi.stubGlobal("fetch", fetcher);
         updateSetting("ttsSpeed", "normal");
@@ -168,7 +257,10 @@ describe("speakSample, the browser holding the audio", () => {
 });
 
 describe("speak", () => {
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => {
+        stopSpeaking(); // no reading carries into the next test
+        vi.unstubAllGlobals();
+    });
     const setup = () => {
         const synth = {
             speak: vi.fn(),
@@ -179,7 +271,8 @@ describe("speak", () => {
         };
         vi.stubGlobal("speechSynthesis", synth);
         vi.stubGlobal("SpeechSynthesisUtterance", class {});
-        vi.stubGlobal("AudioContext", FakeAudioContext);
+        // a context of its own: every reading in the test shares it
+        vi.stubGlobal("AudioContext", class extends FakeAudioContext {});
         return synth;
     };
 
@@ -199,7 +292,8 @@ describe("speak", () => {
         expect(starts).toEqual([...starts].sort((a, b) => a - b));
         for (const src of ctx.sources) src.onended?.();
         expect(states.at(-1)).toBe("idle");
-        expect(ctx.closed).toBe(true);
+        // kept for the next reading (Safari: P04, P06)
+        expect(ctx.closed).toBe(false);
     });
 
     it("asks with a POST and plays whole samples only", async () => {
@@ -233,7 +327,6 @@ describe("speak", () => {
         arrive(pcm(20000));
         await reading;
         expect(ctx.sources).toHaveLength(0);
-        expect(ctx.closed).toBe(true);
         expect(synth.speak).not.toHaveBeenCalled();
     });
 
@@ -278,7 +371,7 @@ describe("speak", () => {
         vi.stubGlobal("Audio", OldAudio);
         await speak("hello");
         expect(made).toEqual(["/api/tts/x.mp3"]);
-        expect(FakeAudioContext.last.closed).toBe(true);
+        expect(FakeAudioContext.last.sources).toEqual([]);
     });
 
     it("reads with the browser's voice when the browser keeps the audio suspended", async () => {
@@ -296,7 +389,7 @@ describe("speak", () => {
         await speak("hello", (s) => states.push(s));
         expect(states).not.toContain("playing");
         expect(synth.speak).toHaveBeenCalled();
-        expect(FakeAudioContext.last.closed).toBe(true);
+        expect(FakeAudioContext.last.sources).toEqual([]);
     });
 
     it("hands over to the browser's voice when the stream breaks before a sound", async () => {
@@ -349,7 +442,112 @@ describe("speak", () => {
         const ctx = FakeAudioContext.last;
         stopSpeaking();
         expect(ctx.sources.every((s) => s.stopped)).toBe(true);
-        expect(ctx.closed).toBe(true);
+        expect(ctx.closed).toBe(false);
+    });
+
+    it("plays a new reading while a pause is still taking effect", async () => {
+        setup();
+        /** suspend and resume take effect later, in the order they were asked */
+        const asked: string[] = [];
+        class Slow extends FakeAudioContext {
+            override suspend = vi.fn(async () => {
+                asked.push("suspended");
+            });
+            override resume = vi.fn(async () => {
+                asked.push("running");
+            });
+            settle() {
+                if (asked.length) this.state = asked.at(-1) as string;
+                asked.length = 0;
+            }
+        }
+        vi.stubGlobal("AudioContext", Slow);
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => pcm(14400)),
+        );
+        await speak("first");
+        const ctx = FakeAudioContext.last as Slow;
+        ctx.settle();
+        pauseSpeaking(); // still "running" until it settles
+        await speak("second");
+        ctx.settle();
+        expect(ctx.state).toBe("running");
+    });
+
+    it("resumes on Play while the pause is still taking effect", async () => {
+        setup();
+        const asked: string[] = [];
+        class Slow extends FakeAudioContext {
+            override suspend = vi.fn(async () => {
+                asked.push("suspended");
+            });
+            override resume = vi.fn(async () => {
+                asked.push("running");
+            });
+        }
+        vi.stubGlobal("AudioContext", Slow);
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => pcm(14400)),
+        );
+        await speak("hello");
+        asked.length = 0;
+        pauseSpeaking();
+        resumeSpeaking(); // the context still says "running"
+        expect(asked).toEqual(["suspended", "running"]);
+    });
+
+    it("makes a new context in place of one iOS interrupted", async () => {
+        setup();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => pcm(14400)),
+        );
+        await speak("hello");
+        const first = FakeAudioContext.last;
+        first.state = "interrupted";
+        await speak("again");
+        expect(FakeAudioContext.last).not.toBe(first);
+        expect(first.close).toHaveBeenCalled();
+    });
+
+    it("plays an automatic reading in the audio a press started (Safari)", async () => {
+        const synth = setup();
+        /** Safari (WebKit): a context starts only inside a press; started once,
+         *  it plays, and resumes after a pause without one */
+        let pressing = false;
+        class SafariContext extends FakeAudioContext {
+            override state = "suspended" as AudioContextState;
+            unlocked = false;
+            override resume = vi.fn(async () => {
+                if (pressing) this.unlocked = true;
+                if (this.unlocked) this.state = "running";
+            });
+        }
+        vi.stubGlobal("AudioContext", SafariContext);
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => pcm(14400)),
+        );
+        unlockAudioOnPress();
+        pressing = true;
+        document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        pressing = false;
+        const pressed = FakeAudioContext.last;
+        await vi.waitFor(() => expect(pressed.state).toBe("running"));
+        // the answer comes seconds later, outside the press
+        const states: string[] = [];
+        await speak("the answer", (s) => states.push(s));
+        expect(FakeAudioContext.last).toBe(pressed);
+        expect(states).toContain("playing");
+        expect(synth.speak).not.toHaveBeenCalled();
+        // paused, then stopped: the next reading still plays
+        pauseSpeaking();
+        stopSpeaking();
+        await speak("the next answer");
+        expect(FakeAudioContext.last).toBe(pressed);
+        expect(synth.speak).not.toHaveBeenCalled();
     });
 
     it("keeps the new reading when the stopped one's piece reports its end late", async () => {
@@ -382,8 +580,10 @@ describe("a voice message the server turns into text", () => {
         constructor() {
             FakeRecorder.last = this;
         }
+        onstart: () => void = () => {};
         start() {
             this.state = "recording";
+            queueMicrotask(() => this.onstart());
         }
         stop = vi.fn(() => {
             this.state = "inactive";
@@ -439,6 +639,132 @@ describe("a voice message the server turns into text", () => {
         expect(onEnd).toHaveBeenCalledTimes(1);
         expect(onResult).not.toHaveBeenCalled();
         expect(onError).not.toHaveBeenCalled();
+    });
+
+    it("says it is live once the mic is granted, and logs its kind and peak", async () => {
+        const sp = await withMic();
+        logged.length = 0;
+        let grant: (s: unknown) => void = () => {};
+        const audioTrack = { stop: vi.fn(), label: "Ken's AirPods" };
+        Object.defineProperty(navigator, "mediaDevices", {
+            configurable: true,
+            value: {
+                getUserMedia: () =>
+                    new Promise((r) => {
+                        grant = r;
+                    }),
+            },
+        });
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(JSON.stringify({ text: "" }))),
+        );
+        const onLive = vi.fn();
+        const onEnd = vi.fn();
+        const stop = sp.listenVoice(() => {}, onEnd, "en", {
+            engine: "openai",
+            endOnPause: false,
+            onLive,
+        });
+        // the browser is still asking for the mic: not live yet
+        await new Promise((r) => setTimeout(r));
+        expect(onLive).not.toHaveBeenCalled();
+        grant({
+            getTracks: () => [audioTrack],
+            getAudioTracks: () => [audioTrack],
+        });
+        await vi.waitFor(() => expect(onLive).toHaveBeenCalledTimes(1));
+        stop?.();
+        await vi.waitFor(() => expect(onEnd).toHaveBeenCalled());
+        const mic = logged.filter((e) => e.type === "mic");
+        expect(mic[0]).toMatchObject({
+            action: "live",
+            engine: "server",
+            device: "headset",
+        });
+        expect(mic[0].waitMs).toEqual(expect.any(Number));
+        // jsdom has no WebAudio: the level isn't measured, and the message still goes
+        expect(mic[1]).toMatchObject({
+            action: "level",
+            peak: null,
+            speech: null,
+        });
+        expect(JSON.stringify(logged)).not.toContain("Ken");
+    });
+
+    it("says the level wasn't measured when the message ends before the first reading", async () => {
+        const sp = await withMic();
+        logged.length = 0;
+        vi.stubGlobal(
+            "AudioContext",
+            class {
+                state = "running";
+                resume = async () => {};
+                close = async () => {};
+                createAnalyser = () => ({
+                    fftSize: 0,
+                    getFloatTimeDomainData: (b: Float32Array) => b.fill(0.1),
+                });
+                createMediaStreamSource = () => ({ connect: () => {} });
+            },
+        );
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(JSON.stringify({ text: "hi" }))),
+        );
+        const onEnd = vi.fn();
+        const stop = sp.listenVoice(() => {}, onEnd, "en", {
+            engine: "openai",
+            endOnPause: false,
+        });
+        await vi.waitFor(() =>
+            expect(FakeRecorder.last?.state).toBe("recording"),
+        );
+        stop?.(); // within the first 100 ms
+        await vi.waitFor(() => expect(onEnd).toHaveBeenCalled());
+        expect(logged.find((e) => e.action === "level")).toMatchObject({
+            peak: null,
+            speech: null,
+        });
+    });
+
+    it("logs the recording's peak level, and closes its audio", async () => {
+        const sp = await withMic();
+        logged.length = 0;
+        const close = vi.fn(async () => {});
+        vi.stubGlobal(
+            "AudioContext",
+            class {
+                state = "running";
+                resume = async () => {};
+                close = close;
+                createAnalyser = () => ({
+                    fftSize: 0,
+                    getFloatTimeDomainData: (b: Float32Array) => b.fill(0.1),
+                });
+                createMediaStreamSource = () => ({ connect: () => {} });
+            },
+        );
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => new Response(JSON.stringify({ text: "hi" }))),
+        );
+        const onEnd = vi.fn();
+        const stop = sp.listenVoice(() => {}, onEnd, "en", {
+            engine: "openai",
+            endOnPause: false,
+        });
+        await vi.waitFor(() =>
+            expect(FakeRecorder.last?.state).toBe("recording"),
+        );
+        await new Promise((r) => setTimeout(r, 250)); // the level is read every 100 ms
+        stop?.();
+        await vi.waitFor(() => expect(onEnd).toHaveBeenCalled());
+        expect(logged.find((e) => e.action === "level")).toMatchObject({
+            peak: 0.1,
+            speech: true,
+        });
+        expect(close).toHaveBeenCalled();
     });
 
     it("turns the mic off when the pause check cannot be set up", async () => {

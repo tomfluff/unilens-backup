@@ -147,6 +147,7 @@ const EN = {
             ? `Answer ready: ${n === 1 ? "1 source" : `${n} sources`}.`
             : "Answer ready.",
     sError: "Something went wrong. You can ask again.",
+    sMicStarting: "Starting the microphone…",
     sListening: "Listening… speak your question.",
     sRecording: "Recording. Speak, then pause or press stop to send.",
     sNothingHeard: "Nothing was heard. Try again.",
@@ -306,6 +307,7 @@ const JA: Strings = {
     sAnswer: (n: number) =>
         n ? `回答しました。出典 ${n}件。` : "回答しました。",
     sError: "エラーが起きました。もう一度質問できます。",
+    sMicStarting: "マイクを準備しています…",
     sListening: "聞き取り中… 質問をどうぞ。",
     sRecording: "録音中。話し終えたら少し待つか、停止を押すと送信します。",
     sNothingHeard: "聞き取れませんでした。もう一度どうぞ。",
