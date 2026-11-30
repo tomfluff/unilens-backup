@@ -172,6 +172,10 @@ export function nextToken(): number {
     return ++issued;
 }
 
+/** the latest token, not a new one: for an outline that must not make a question
+ *  already on its way stale */
+export const latestToken = (): number => issued;
+
 /** this capture and request are still the latest: nothing newer was asked or clicked */
 export const isLatest = (captureId: string, token: number) =>
     captureId === currentCapture && token === issued;

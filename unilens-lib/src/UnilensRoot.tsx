@@ -582,6 +582,7 @@ export function UnilensRoot({
                 el,
                 offset,
                 byButton,
+                byRegion: Boolean(region),
                 label: placeLabel(cap),
             });
             recordCapture(id, cap);

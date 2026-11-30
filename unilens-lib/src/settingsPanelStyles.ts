@@ -169,6 +169,7 @@ ${P}${P} .s-switch { position: relative; width: 2.9em; height: 1.7em; padding: 0
 ${P}${P} .s-switch::after { content: ""; position: absolute; top: 50%; left: .2em; width: 1.2em; height: 1.2em; margin-top: -.6em; border-radius: 999px; background: #fff; transition: left .15s ease-out; }
 ${P}${P} .s-switch[aria-checked="true"] { background: var(--acc); border-color: var(--acc); }
 ${P}${P} .s-switch[aria-checked="true"]::after { left: calc(100% - 1.4em); }
+${P}${P} .s-switch:disabled { opacity: .45; cursor: not-allowed; }
 
 /* picker: thumbnail radio cards; the chosen one is outlined in the accent and ticked */
 ${P} .s-pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.4em, 1fr)); gap: .45em; }

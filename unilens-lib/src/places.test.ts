@@ -11,6 +11,8 @@ import {
 import { updateSetting } from "./settings";
 
 beforeEach(() => {
+    // no edge zone (the default is 0.2 since 2026-11-27)
+    updateSetting("edgeZone", 0);
     // moves land within the call, so the test can read them
     updateSetting("motion", "instant");
     clearPlaces();
@@ -49,5 +51,14 @@ describe("places", () => {
         });
         const near = { captureId: "b", at: 2, x: 100, y: 300, label: "y" };
         expect(goToPlace(near)).toBe("in-view");
+    });
+});
+
+describe("an area, not a thing", () => {
+    it("is a drawn box or the floating button's window", async () => {
+        const { isArea } = await import("./places");
+        expect(isArea({ byRegion: true })).toBe(true);
+        expect(isArea({ byButton: true })).toBe(true);
+        expect(isArea({})).toBe(false);
     });
 });

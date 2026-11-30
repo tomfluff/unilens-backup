@@ -100,6 +100,9 @@ const INITIAL = {
     // a source is a later feature (Yotam, 2026-10-07)
     chatMovesAside: false,
     asideFold: true,
+    // no outline on what was Alt+clicked: it came in session 2 (a default since
+    // 2026-11-30)
+    outlineClicked: false,
     // All outlines the sources where they are (session 1)
     allMoves: false,
     // the log follows an answer's text, and Listen is at its end (#30 changed both

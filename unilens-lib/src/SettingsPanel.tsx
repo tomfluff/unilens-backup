@@ -76,13 +76,16 @@ import {
     NUMBER_KNOBS,
     type NumSettingKey,
     PANEL_TABS,
+    PARTICIPANT_PANEL,
     type PanelGroup,
     type PanelTabId,
     SELECT_CHOICES,
     type SelectKnobKey,
     type Settings,
     type SourceStyle,
+    setSourceStyle,
     TOGGLE_LABELS,
+    underlineAllowed,
     updateSetting,
     useSettings,
 } from "./settings";
@@ -156,7 +159,6 @@ function relevant(key: Key, s: Settings): boolean {
         return false;
     if (key === "voicePauseMs" && !(s.voiceInput && s.voiceAutoSend))
         return false;
-    if (key === "associateText" && s.citePlacement !== "inline") return false;
     if (key === "hlColorRange" && s.hlColorMode !== "near") return false;
     // "How it's marked" shows whatever "What to mark" is (Yotam's try-out, 2026-10-12)
     if (
@@ -345,8 +347,25 @@ function changed(key: Key, s: Settings): boolean {
         : v !== d;
 }
 
+/** the participants' panel offers fewer choices for some settings: the numbers in
+ *  the text, after the answer, or both (B2, 2026-11-30). Set by the open panel */
+const PARTICIPANT_CHOICES: Partial<Record<Key, readonly string[]>> = {
+    citePlacement: ["inline", "end", "both"],
+};
+let participantPanel = false;
+
 /** a setting's choices, in the panel's language where it has them */
 function choicesOf(key: Key, lang: PanelLang): [string, string][] {
+    const only = participantPanel ? PARTICIPANT_CHOICES[key] : undefined;
+    // a value chosen in All settings stays listed, so the panel says what is on
+    const now = String(useSettings.getState()[key as keyof Settings]);
+    if (only)
+        return choicesOfAll(key, lang).filter(
+            ([v]) => only.includes(v) || v === now,
+        );
+    return choicesOfAll(key, lang);
+}
+function choicesOfAll(key: Key, lang: PanelLang): [string, string][] {
     const own = OWN_CHOICES[key];
     if (own) return Object.entries(own).map(([v, w]) => [v, w[lang]]);
     const ja = lang === "ja" ? CHOICES_JA[key] : undefined;
@@ -1152,15 +1171,27 @@ function Row({
     );
     if (Object.hasOwn(TOGGLE_LABELS, k)) {
         const key = k as BoolSettingKey;
-        return field(
-            <button
+        // the underline needs the numbers in the text (B2, 2026-11-30): greyed, and
+        // shown off, while they go after the answer
+        const off = key === "associateText" && !underlineAllowed(s);
+        return (
+            <Field
+                k={k}
+                s={s}
+                lang={lang}
                 id={id}
-                type="button"
-                role="switch"
-                className="s-switch"
-                aria-checked={s[key]}
-                onClick={() => updateSetting(key, !s[key])}
-            />,
+                note={off ? T.underlineNeedsText : note}
+            >
+                <button
+                    id={id}
+                    type="button"
+                    role="switch"
+                    className="s-switch"
+                    aria-checked={off ? false : s[key]}
+                    disabled={off}
+                    onClick={() => updateSetting(key, !s[key])}
+                />
+            </Field>
         );
     }
     if (
@@ -1248,7 +1279,13 @@ function Row({
                 optionTitle={(v) => choices.find(([c]) => c === v)?.[1] ?? v}
                 value={String(s[k])}
                 options={choices.map(([v]) => v)}
-                onPick={(v) => write(k, v)}
+                // a style sets its two settings even when its name is already on
+                // (both with the underline is named both)
+                onPick={(v) =>
+                    k === "sourceStyle"
+                        ? setSourceStyle(v as SourceStyle)
+                        : write(k, v)
+                }
                 render={(v, on) => (
                     <>
                         <Thumb k={k} v={v} s={s} T={T} />
@@ -1417,7 +1454,7 @@ function ChatSpecimen({ s, T }: { s: Settings; T: Text }) {
         false,
         C.evidenceLabel,
         (n) => (station ? `U${n}` : String(n)),
-        s.associateText && s.citePlacement === "inline",
+        s.associateText && underlineAllowed(s),
         s.citePlacement,
     );
     const listen = (cls: string) => (
@@ -1967,12 +2004,15 @@ function Footer({
     T,
     tabs,
     files = true,
+    onAll,
 }: {
     tab: PanelTabId;
     T: Text;
     tabs: Tabs;
     /** save and load settings files: the facilitator's, not a participant's */
     files?: boolean;
+    /** the participants' panel without a preset: open every setting instead */
+    onAll?: () => void;
 }) {
     const [status, setStatus] = useState("");
     const picker = useRef<HTMLInputElement>(null);
@@ -2015,6 +2055,12 @@ function Footer({
                 <ResetIcon />
                 {T.reset}
             </button>
+            {onAll && (
+                <button type="button" className="s-btn" onClick={onAll}>
+                    <SettingsIcon />
+                    {T.allSettings}
+                </button>
+            )}
             {files && (
                 <>
                     <button type="button" className="s-btn" onClick={save}>
@@ -2079,12 +2125,16 @@ let lastPreview = true;
 function Panel({
     onClose,
     limited,
+    onAll,
 }: {
     onClose: () => void;
     /** a participant's panel: only these settings (the preset's list) */
     limited?: readonly Key[];
+    /** shown in the footer: open every setting (the panel without a preset) */
+    onAll?: () => void;
 }) {
     const shownTabs = limited ? limitTabs(limited) : PANEL_TABS;
+    participantPanel = Boolean(limited);
     const s = useSettings();
     const lang: PanelLang = chatLang();
     const T = PANEL_TEXT[lang];
@@ -2258,6 +2308,7 @@ function Panel({
                             T={T}
                             tabs={shownTabs}
                             files={!limited}
+                            onAll={onAll}
                         />
                     </div>
                     {shown && (tab === "general" || tab === "conversation") && (
@@ -2348,7 +2399,10 @@ function SettingsLauncher() {
                     onClick={() => {
                         if (open) return close();
                         before.current = null;
-                        setLimitedOpen(Boolean(activePreset()?.panel));
+                        // a preset's own panel, or none (the full one); without a
+                        // preset, the participants' panel
+                        const p = activePreset();
+                        setLimitedOpen(p ? Boolean(p.panel) : true);
                         setOpen(true);
                     }}
                 >
@@ -2357,13 +2411,27 @@ function SettingsLauncher() {
             )}
             {open && (
                 <Panel
+                    // a new panel (and its log entry) when it widens to every setting
+                    key={limitedOpen ? "participant" : "full"}
                     onClose={close}
-                    limited={limitedOpen ? activePreset()?.panel : undefined}
+                    limited={limitedOpen ? gearPanel() : undefined}
+                    onAll={
+                        limitedOpen && !activePreset()
+                            ? () => setLimitedOpen(false)
+                            : undefined
+                    }
                 />
             )}
         </>
     );
 }
+
+/** what the gear's panel shows: the preset's list, or without a preset the
+ *  participants' panel */
+const gearPanel = () => {
+    const p = activePreset();
+    return p ? p.panel : PARTICIPANT_PANEL;
+};
 
 export function initSettings(backend = "") {
     setAiBackend(backend);

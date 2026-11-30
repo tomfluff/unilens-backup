@@ -23,7 +23,11 @@ import {
 } from "./zoom";
 
 // these read positions right after a move: they assume the instant motion setting
-beforeEach(() => updateSetting("motion", "instant"));
+beforeEach(() => {
+    updateSetting("motion", "instant");
+    // no edge zone unless a test sets one (the default is 0.2 since 2026-11-27)
+    updateSetting("edgeZone", 0);
+});
 
 describe("onViewChange", () => {
     it("returns an unsubscribe that stops later notifications", () => {

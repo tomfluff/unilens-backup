@@ -346,8 +346,14 @@ const DEFAULTS: Settings = {
     continuity: true,
     restoreAfterReload: true,
     autoRead: false,
-    readSources: false,
-    voiceInput: false,
+    readSources: true,
+    // the session-2 outcomes (Yotam, 2026-11-30; session-2-outcomes, A1–A4, B2,
+    // C1–C4): the mic button, outlining what was Alt+clicked, a chat that steps aside
+    // without folding (P01 lost a folded chat), the edge zone, Best contrast, the
+    // source numbers read aloud, the floating bar, the clicked element marked, and
+    // the numbers in the text with their words underlined. CHANGED_DEFAULTS keeps
+    // the old values
+    voiceInput: true,
     liveTalk: true,
     voiceAutoSend: true,
     voicePauseMs: 2000,
@@ -381,9 +387,9 @@ const DEFAULTS: Settings = {
     hlAdaptLine: true,
     altDragInert: true,
     adaptBg: "under-ring",
-    edgeZone: 0,
+    edgeZone: 0.2,
     hlColor: "#ffef26",
-    hlColorMode: "fixed",
+    hlColorMode: "contrast",
     hlColorRange: "some",
     hlPulse: "off",
     offscreenCue: "edge",
@@ -423,12 +429,12 @@ const DEFAULTS: Settings = {
     sounds: true,
     citeEvidence: true,
     chatMovesAside: true,
-    asideFold: true,
+    asideFold: false,
     allMoves: false,
-    outlineClicked: false,
+    outlineClicked: true,
     answerFromStart: true,
     quietNotFound: false,
-    clickMark: "none",
+    clickMark: "element",
     clickMarkStyle: "tagClear",
     aboutLine: true,
     debugShortcut: true,
@@ -436,11 +442,11 @@ const DEFAULTS: Settings = {
     assistantZoomStep: 50,
     assistantZoomFitMax: 300,
     assistantGoTo: false,
-    associateText: false,
+    associateText: true,
     citePlacement: "inline",
-    sourceStyle: "inline",
+    sourceStyle: "underline",
     settingsButton: true,
-    floatingButton: "off",
+    floatingButton: "bar",
     fabReminder: false,
     fabReminderSec: 120,
     sourceStyleButton: false,
@@ -519,8 +525,7 @@ export const TOGGLE_LABELS: Record<BoolSettingKey, string> = {
     debugShortcut: "Ctrl+Shift+D opens the debug view",
     assistantZoom: "The assistant can zoom the page when asked",
     assistantGoTo: "The assistant can take you to a place on the page",
-    associateText:
-        "Associate response text (underline what each source supports)",
+    associateText: "Underline the words each source supports",
     settingsButton: "Settings button (hidden: Ctrl+Alt+Shift+S opens settings)",
     fabReminder: "Remind me now and then",
     sourceStyleButton:
@@ -868,10 +873,10 @@ export const ENUM_CHOICES = {
     citePlacement: {
         label: "Where the source numbers go",
         choices: {
-            inline: "In the sentence, after the words",
+            inline: "In the text",
             sentence: "At the end of each sentence",
-            end: "After the whole answer",
-            both: "In the sentence, and again after the answer",
+            end: "After the answer",
+            both: "Both: in the text and after the answer",
         },
     },
     aiProvider: {
@@ -1242,6 +1247,12 @@ export const SOURCE_STYLES: SourceStyle[] = [
     "end",
     "both",
 ];
+/** the underline needs the numbers where the model put them: in the text, or both
+ *  (B2, 2026-11-30) */
+export const underlineAllowed = (s: Pick<Settings, "citePlacement">) =>
+    s.citePlacement === "inline" || s.citePlacement === "both";
+/** the one style the two settings come nearest to. Both with the underline has no
+ *  style of its own: it is named "both", and its underline stays */
 export function sourceStyleOf(s: Settings): SourceStyle {
     if (s.citePlacement === "both") return "both";
     if (s.citePlacement !== "inline") return "end";
@@ -1340,7 +1351,12 @@ export function clampSetting<K extends keyof Settings>(
 }
 
 /** hydration: every stored key is sanitised before it becomes state; unknown keys are dropped */
-function mergePersisted(persisted: unknown, current: Settings): Settings {
+function mergePersisted(
+    persisted: unknown,
+    current: Settings,
+    /** the browser's own record (not a settings file, whose values were chosen) */
+    ownRecord = false,
+): Settings {
     const stored = (persisted ?? {}) as Record<string, unknown>;
     const next = { ...current };
     for (const key of Object.keys(DEFAULTS) as (keyof Settings)[]) {
@@ -1363,12 +1379,48 @@ function mergePersisted(persisted: unknown, current: Settings): Settings {
     // the click marks' old switch (clickMarks) and its choice (clickMarkTarget) are
     // not read: what they marked starts again at "None" (2026-10-12; only test
     // browsers had them)
+    // defaults changed since the record was written (CHANGED_DEFAULTS): not under a
+    // preset, whose record holds only what was changed from it
+    if (ownRecord && !preset) {
+        const at =
+            typeof stored[DEFAULTS_KEY] === "number" ? stored[DEFAULTS_KEY] : 0;
+        for (const { gen, was } of CHANGED_DEFAULTS) {
+            if (gen <= (at as number)) continue;
+            for (const k of Object.keys(was) as (keyof Settings)[])
+                if (
+                    Object.hasOwn(stored, k) &&
+                    JSON.stringify(stored[k]) === JSON.stringify(was[k])
+                )
+                    next[k] = DEFAULTS[k] as never;
+            // the source style still at its old default (numbers in the text, no
+            // underline): the new one, the words underlined. Any other choice stays
+            const pair = ["sourceStyle", "associateText", "citePlacement"];
+            if (
+                gen === 1 &&
+                pair.some((k) => Object.hasOwn(stored, k)) &&
+                (stored.sourceStyle ?? "inline") === "inline" &&
+                (stored.associateText ?? false) === false &&
+                (stored.citePlacement ?? "inline") === "inline"
+            ) {
+                next.sourceStyle = "underline";
+                next.associateText = true;
+                next.citePlacement = "inline";
+            }
+        }
+    }
+    // a record from before the style had a name: named from its two settings
+    if (
+        !Object.hasOwn(stored, "sourceStyle") &&
+        (Object.hasOwn(stored, "citePlacement") ||
+            Object.hasOwn(stored, "associateText"))
+    )
+        next.sourceStyle = sourceStyleOf(next);
     return next;
 }
 
 /** stored values as they are read back, over the defaults (tests) */
-export const mergeForTest = (stored: unknown) =>
-    mergePersisted(stored, { ...DEFAULTS });
+export const mergeForTest = (stored: unknown, ownRecord = false) =>
+    mergePersisted(stored, { ...DEFAULTS }, ownRecord);
 
 /** the preset in effect (presets.ts), or null: set once, at init, before anything
  *  reads the settings */
@@ -1451,6 +1503,70 @@ const settingsStorage: StateStorage = {
 export const SETTINGS_GEN = 3;
 const GEN_KEY = "_gen";
 
+/**
+ * Defaults changed since a record could have been written, with the values they had
+ * then. Without a preset the whole record is kept, so a browser that ran an older
+ * build would keep the old default as if chosen; a record from before (no
+ * DEFAULTS_KEY, or a lower one) takes the new default for each key still at its old
+ * value. A value the user changed stays. 1: the co-design features (2026-11-27).
+ */
+const CHANGED_DEFAULTS: { gen: number; was: Partial<Settings> }[] = [
+    {
+        gen: 1,
+        // the source style is carried as a pair, below
+        was: {
+            voiceInput: false,
+            edgeZone: 0,
+            asideFold: true,
+            outlineClicked: false,
+            hlColorMode: "fixed",
+            readSources: false,
+            floatingButton: "off",
+            clickMark: "none",
+        },
+    },
+];
+const DEFAULTS_GEN = CHANGED_DEFAULTS.at(-1)?.gen ?? 0;
+const DEFAULTS_KEY = "_defaults";
+
+/**
+ * The participants' panel without a preset: the gear opens these settings, with "All
+ * settings" for the rest (Yotam, 2026-11-27). Session 2's list (presets.ts), with the
+ * source style as its two settings, where the numbers go and the underline (B2,
+ * 2026-11-30). A copy, so a change here leaves that preset as it ran.
+ */
+export const PARTICIPANT_PANEL: readonly (keyof Settings)[] = [
+    "hlColor",
+    "hlColorMode",
+    "hlColorRange",
+    "hlOutline",
+    "hlBadges",
+    "hlBadgePos",
+    "hlBackdrop",
+    "hlGlow",
+    "hlFill",
+    "hlPulse",
+    "zoom",
+    "zoomKeys",
+    "minimap",
+    "voiceInput",
+    "autoRead",
+    "readSources",
+    "ttsSpeed",
+    "sounds",
+    "chatTextScale",
+    "highContrast",
+    "chatFontSize",
+    "chatTheme",
+    "citePlacement",
+    "associateText",
+    "chatMovesAside",
+    "allMoves",
+    "clickMark",
+    "clickMarkStyle",
+    "floatingButton",
+];
+
 /** what is written: everything, or under a preset only what differs from it; and
  *  the generation that wrote it */
 function partialize(s: Settings): Partial<Settings> {
@@ -1466,6 +1582,9 @@ function partialize(s: Settings): Partial<Settings> {
                   .map((k) => [k, s[k]]),
           );
     (out as Record<string, unknown>)[GEN_KEY] = SETTINGS_GEN;
+    // which defaults the whole record was written against (not under a preset, whose
+    // record holds only what was changed from it)
+    if (!preset) (out as Record<string, unknown>)[DEFAULTS_KEY] = DEFAULTS_GEN;
     return out;
 }
 
@@ -1484,18 +1603,28 @@ export const useSettings = create<Settings>()(
     persist(() => ({ ...DEFAULTS }), {
         name: STORE_NAME,
         storage: createJSONStorage(() => settingsStorage),
-        merge: mergePersisted,
+        merge: (persisted, current) => mergePersisted(persisted, current, true),
         partialize,
     }),
 );
 
 // the source style and the two settings it stands for stay in step: one chosen in the
 // panel sets them; either of them changed (the full panel, a preset) names the style
+let naming = false;
 useSettings.subscribe((s, prev) => {
+    // naming the style is not choosing it: the two settings stay as they are
+    if (naming) return;
     const now = sourceStyleOf(s);
     if (s.sourceStyle === now) return;
     if (s.sourceStyle !== prev.sourceStyle) setSourceStyle(s.sourceStyle);
-    else useSettings.setState({ sourceStyle: now });
+    else {
+        naming = true;
+        try {
+            useSettings.setState({ sourceStyle: now });
+        } finally {
+            naming = false;
+        }
+    }
 });
 
 /**

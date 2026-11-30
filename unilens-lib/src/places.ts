@@ -18,9 +18,17 @@ export interface Place {
     offset?: { x: number; y: number };
     /** asked from the floating button: the middle of the window, not a click */
     byButton?: boolean;
+    /** asked about a box drawn with Alt+drag: el is only the element at its middle */
+    byRegion?: boolean;
     /** short description for buttons and speech */
     label: string;
 }
+
+/** asked about an area, not a thing (a drawn box, or the window from the floating
+ *  button): its el is only what happens to be at its middle, so it isn't outlined
+ *  or marked as what was clicked */
+export const isArea = (p: Pick<Place, "byRegion" | "byButton">): boolean =>
+    Boolean(p.byRegion || p.byButton);
 
 const places = new Map<string, Place>();
 /** places in the order they were made: P1, P2, … in the chat */

@@ -614,13 +614,60 @@ describe("citation placement (co-design initial prototype: numbers out of the se
             false,
             undefined,
             undefined,
-            true,
+            false,
             "both",
         );
         expect(r.ids).toEqual(["n12", "n40"]);
         // three in the text, then 1 and 2 once each after the answer
         expect(r.html.match(/class="unilens-cite"/g)).toHaveLength(5);
         expect(r.html).not.toContain("unilens-cite-text");
+        // with the underline asked for (B2, 2026-11-30), the words are underlined too,
+        // and the row after the answer is the same
+        const u = renderCited(
+            text,
+            known,
+            label,
+            false,
+            undefined,
+            undefined,
+            true,
+            "both",
+        );
+        expect(u.html).toContain("unilens-cite-text");
+        expect(u.html.match(/class="unilens-cite"/g)).toHaveLength(5);
+        expect(u.html).not.toContain("{{");
+        expect(u.html).toMatch(
+            /<button[^>]*>1<\/button> <button[^>]*>2<\/button>$/,
+        );
+        // mid-stream, a phrase still waiting for its number shows no brace
+        for (const tail of ["{{next}}", "{{next}", "{{ne", "{{", "{"])
+            expect(
+                renderCited(
+                    `First {{one}} [[n12]]. Then ${tail}`,
+                    known,
+                    label,
+                    true,
+                    undefined,
+                    undefined,
+                    true,
+                    "both",
+                ).html,
+                tail,
+            ).not.toMatch(/[{}]/);
+        // a single brace, as in code, stays while it streams and after
+        for (const streaming of [true, false])
+            expect(
+                renderCited(
+                    "First {{one}} [[n12]]. Then `{id}` here",
+                    known,
+                    label,
+                    streaming,
+                    undefined,
+                    undefined,
+                    true,
+                    "both",
+                ).html,
+            ).toContain("{id}");
         expect(r.html).toMatch(
             /again\s?<button[^>]*>1<\/button>\.\n\n<button[^>]*>1<\/button> <button[^>]*>2<\/button>$/,
         );
