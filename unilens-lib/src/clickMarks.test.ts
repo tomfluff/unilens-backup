@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
     initClickMarks,
+    markBox,
     markedPlace,
     markPlace,
     markPoint,
@@ -317,5 +318,17 @@ describe("lasting click marks", () => {
         expect(part(0, "pin").querySelector("text")?.getAttribute("y")).toBe(
             "38",
         );
+    });
+});
+
+describe("a box drawn with Alt+drag", () => {
+    it("marks no element: the one at its middle isn't what was asked about", () => {
+        const el = document.createElement("div");
+        document.body.appendChild(el);
+        el.getBoundingClientRect = () => new DOMRect(10, 10, 100, 40);
+        const place = { captureId: "r", at: 1, x: 60, y: 30, el, label: "box" };
+        expect(markBox(place)).not.toBeNull();
+        expect(markBox({ ...place, byRegion: true })).toBeNull();
+        el.remove();
     });
 });

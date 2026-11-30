@@ -150,11 +150,18 @@ export function renderCited(
         t = lastOfRuns(t, (n) => `\uE0FF0${n}\uE0FF`);
     // the numbers elsewhere than the model put them: no words are joined to them
     if (placement === "both") {
-        // where the model put them, and every one again after the answer (P04)
-        phrases = false;
-        // no words are joined to the numbers; the braces go before the row (after
-        // it, a half brace the stream ends on would show)
-        t = t.replace(/\{\{|\}\}/g, "");
+        // where the model put them, and every one again after the answer (P04);
+        // their words underlined too when asked (B2, 2026-11-30). Without, no words
+        // are joined to the numbers. The braces go before the row (after it, a half
+        // brace the stream ends on would show)
+        if (!phrases) t = t.replace(/\{\{|\}\}/g, "");
+        // mid-stream, words after the last number have no number yet: their brace
+        // pairs go, or half of one would show before the row (a single brace, as in
+        // code, stays)
+        else if (streaming) {
+            const cut = t.lastIndexOf("\uE0FF") + 1;
+            t = t.slice(0, cut) + t.slice(cut).replace(/\{\{|\}\}/g, "");
+        }
         if (streaming) t = t.replace(/[{}]$/, "");
         if (ids.length)
             t = `${t.trimEnd()}\n\n${ids.map((_, i) => `\uE0FF${i + 1}\uE0FF`).join(" ")}`;

@@ -6,6 +6,7 @@ import {
     clearPresetChanges,
     defaultOf,
     getSettings,
+    PARTICIPANT_PANEL,
     SETTINGS_GEN,
     type Settings,
     updateSetting,
@@ -238,7 +239,8 @@ describe("session 2 (2026-10-09)", () => {
         // session 1 keeps the chat still and outlines no click
         expect(PRESETS.initial.values.chatMovesAside).toBe(false);
         expect(PRESETS.initial.values.asideFold).toBe(true);
-        expect("outlineClicked" in PRESETS.initial.values).toBe(false);
+        // set since the default became true (2026-11-27): session 1 had none
+        expect(PRESETS.initial.values.outlineClicked).toBe(false);
         // session 1 still has no box drawing (Alt+drag), and no participant panel
         expect(PRESETS.initial.values.regionSelect).toBe(false);
         // session 1 has no participant panel
@@ -486,5 +488,41 @@ describe("the sources' style, as one setting (Yotam, 2026-10-10)", () => {
         history.replaceState(null, "", "/en/?unilens-preset=initial");
         startChosenPreset();
         expect(getSettings().sourceStyle).toBe("end");
+    });
+});
+
+describe("the presets as they ran, whatever the defaults (2026-11-30)", () => {
+    it("session 1 and 2 set every changed default themselves", () => {
+        expect(PRESETS.initial.values).toMatchObject({
+            outlineClicked: false,
+            voiceInput: true,
+            asideFold: true,
+            edgeZone: 0,
+            hlColorMode: "fixed",
+            readSources: false,
+            floatingButton: "off",
+            clickMark: "none",
+            citePlacement: "end",
+            associateText: false,
+            sourceStyle: "end",
+        });
+        expect(PRESETS.session2.values).toMatchObject({
+            outlineClicked: true,
+            asideFold: false,
+            edgeZone: 0.2,
+            hlColorMode: "fixed",
+            citePlacement: "inline",
+            associateText: false,
+            sourceStyle: "inline",
+        });
+    });
+
+    it("the participants' panel without a preset is session 2's, the style split", () => {
+        const s2: readonly string[] = PRESETS.session2.panel;
+        expect(PARTICIPANT_PANEL).toEqual(
+            s2.flatMap((k) =>
+                k === "sourceStyle" ? ["citePlacement", "associateText"] : [k],
+            ),
+        );
     });
 });

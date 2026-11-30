@@ -35,6 +35,7 @@ import {
     clearHighlights,
     hasHighlight,
     isLatest,
+    latestToken,
     nextToken,
     onHighlightsCleared,
     registerPopoverClose,
@@ -73,6 +74,7 @@ import {
 } from "./live";
 import {
     goToPlace,
+    isArea,
     latestPlace,
     type Place,
     placeNumber,
@@ -85,6 +87,7 @@ import {
     SOURCE_STYLES,
     setSourceStyle,
     sourceStyleOf,
+    underlineAllowed,
     useSettings,
 } from "./settings";
 import { asSource } from "./settingsLog";
@@ -189,10 +192,10 @@ function cited(m: Msg): Cited | null {
     );
 }
 
-/** underlined words need the numbers where the model put them: only then are they
- *  drawn */
+/** underlined words need the numbers where the model put them (in the text, or
+ *  both): only then are they drawn */
 const phrasesOn = () =>
-    getSettings().associateText && getSettings().citePlacement === "inline";
+    getSettings().associateText && underlineAllowed(getSettings());
 /** ...and asked for; with the Sources button always, so a switch to underlines is
  *  exact for every answer at once */
 const phrasesAsked = () => phrasesOn() || getSettings().sourceStyleButton;
@@ -2167,9 +2170,12 @@ export default function ChatPopover({
         if (!getSettings().outlineClicked) return;
         const p = placeOf(captureId);
         const box = p?.el?.isConnected ? p.el.getBoundingClientRect() : null;
-        // a thing, not a whole section (as the place entry decides)
+        // a thing, not a whole section (as the place entry decides); not for an area
+        // (a box drawn with Alt+drag, or the window from the floating button)
         if (
-            !p?.el ||
+            !p ||
+            isArea(p) ||
+            !p.el ||
             !box ||
             box.width > window.innerWidth ||
             box.height > window.innerHeight / 2
@@ -2179,7 +2185,9 @@ export default function ChatPopover({
             [{ id: "click", role: "anchor" }],
             new Map([["click", p.el]]),
             captureId,
-            nextToken(),
+            // not a new token: a question asked while the capture ran (queued) is
+            // already on its way, and its answer's outlines must still draw
+            latestToken(),
             { userInitiated: true },
         );
         if (drawn && hasHighlight()) setPlaceOn(p);
@@ -2203,7 +2211,14 @@ export default function ChatPopover({
         const r = goToPlace(p);
         // outline what was clicked only when it is a thing, not a whole section
         const box = p.el?.isConnected ? p.el.getBoundingClientRect() : null;
+        // an area has no one thing to outline: the last outline goes, and an answer
+        // still on its way doesn't draw over it, as for an outlined thing
+        if (isArea(p)) {
+            nextToken();
+            if (hasHighlight()) clearHighlights();
+        }
         const drawn =
+            !isArea(p) &&
             p.el &&
             box &&
             box.width <= window.innerWidth &&

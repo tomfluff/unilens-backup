@@ -11,6 +11,7 @@ import {
     NUMBER_KNOBS,
     type NumSettingKey,
     PANEL_TABS,
+    PARTICIPANT_PANEL,
     SELECT_CHOICES,
     type Settings,
     TOGGLE_LABELS,
@@ -119,10 +120,11 @@ describe("the panel in Japanese", () => {
 describe("the click marks' old settings", () => {
     it("are not read: what they marked starts at None", async () => {
         const { mergeForTest } = await import("./settings");
+        // the default since 2026-11-30 (A4), not what the old keys said
         expect(
             mergeForTest({ clickMarks: true, clickMarkTarget: "spot" })
                 .clickMark,
-        ).toBe("none");
+        ).toBe("element");
         expect(mergeForTest({ clickMark: "both" }).clickMark).toBe("both");
     });
 });
@@ -358,5 +360,146 @@ describe("the reading speed on the browser's own voice (Yotam, 2026-10-10)", () 
                 nativeRate(s as "slow", edge),
             ),
         ).toEqual([0.6, 1, 1.7, 2.2]);
+    });
+});
+
+describe("the session-2 outcomes, the defaults (2026-11-30)", () => {
+    const was = {
+        voiceInput: false,
+        edgeZone: 0,
+        asideFold: true,
+        outlineClicked: false,
+        hlColorMode: "fixed",
+        readSources: false,
+        floatingButton: "off",
+        clickMark: "none",
+        sourceStyle: "inline",
+        citePlacement: "inline",
+        associateText: false,
+    };
+    const now = {
+        voiceInput: true,
+        edgeZone: 0.2,
+        asideFold: false,
+        outlineClicked: true,
+        hlColorMode: "contrast",
+        readSources: true,
+        floatingButton: "bar",
+        clickMark: "element",
+        sourceStyle: "underline",
+        citePlacement: "inline",
+        associateText: true,
+    };
+
+    it("are the defaults, and the rest stays as main had it", () => {
+        expect(defaults).toMatchObject(now);
+        expect(defaults).toMatchObject({
+            autoRead: false,
+            autoHighlight: "where",
+            sourceStyleButton: false,
+            hlOutline: "ring",
+            highContrast: false,
+            minimap: "zoomed",
+            chatTextScale: 120,
+            chatFontSize: 17,
+        });
+    });
+
+    it("replace the old defaults in a browser's own record from before", () => {
+        expect(mergeForTest({ ...was, _gen: 3 }, true)).toMatchObject(now);
+    });
+
+    it("leave a value the user changed", () => {
+        const kept = mergeForTest(
+            { ...was, edgeZone: 0.1, clickMark: "both" },
+            true,
+        );
+        expect(kept).toMatchObject({
+            edgeZone: 0.1,
+            clickMark: "both",
+            outlineClicked: true,
+        });
+    });
+
+    it("carry a chosen source style over as Yotam listed", () => {
+        const style = (
+            sourceStyle: string,
+            citePlacement: string,
+            associateText: boolean,
+        ) => mergeForTest({ sourceStyle, citePlacement, associateText }, true);
+        expect(style("underline", "inline", true)).toMatchObject({
+            citePlacement: "inline",
+            associateText: true,
+        });
+        expect(style("end", "end", false)).toMatchObject({
+            citePlacement: "end",
+            associateText: false,
+        });
+        expect(style("both", "both", false)).toMatchObject({
+            citePlacement: "both",
+            associateText: false,
+        });
+    });
+
+    it("name a record from before the style had a name", () => {
+        expect(
+            mergeForTest({ citePlacement: "end", associateText: false }, true),
+        ).toMatchObject({ sourceStyle: "end" });
+        // still at the old default: the new one
+        expect(
+            mergeForTest(
+                { citePlacement: "inline", associateText: false },
+                true,
+            ),
+        ).toMatchObject({ sourceStyle: "underline", associateText: true });
+    });
+
+    it("leave a record written since, and a settings file", () => {
+        expect(mergeForTest({ ...was, _defaults: 1 }, true)).toMatchObject(was);
+        expect(mergeForTest(was)).toMatchObject(was);
+    });
+
+    it("are written into each record", () => {
+        useSettings.setState({ sounds: !defaults.sounds });
+        useSettings.setState({ sounds: defaults.sounds });
+        const record = JSON.parse(
+            localStorage.getItem("unilens-settings") ?? "{}",
+        );
+        expect(record.state._defaults).toBe(1);
+    });
+});
+
+describe("the source style as two settings (B2, 2026-11-30)", () => {
+    it("keeps both with the underline, named both", () => {
+        useSettings.setState({ citePlacement: "both", associateText: true });
+        expect(getSettings()).toMatchObject({
+            citePlacement: "both",
+            associateText: true,
+            sourceStyle: "both",
+        });
+        useSettings.setState({ citePlacement: "end" });
+        expect(getSettings().sourceStyle).toBe("end");
+        useSettings.setState({ ...defaults });
+    });
+
+    it("a chosen style still sets the two as before", () => {
+        useSettings.setState({ sourceStyle: "both" });
+        expect(getSettings()).toMatchObject({
+            citePlacement: "both",
+            associateText: false,
+        });
+        useSettings.setState({ sourceStyle: "underline" });
+        expect(getSettings()).toMatchObject({
+            citePlacement: "inline",
+            associateText: true,
+        });
+        useSettings.setState({ ...defaults });
+    });
+});
+
+describe("the participants' panel without a preset", () => {
+    it("lists only real settings, once each", () => {
+        expect(new Set(PARTICIPANT_PANEL).size).toBe(PARTICIPANT_PANEL.length);
+        for (const k of PARTICIPANT_PANEL) expect(k in defaults).toBe(true);
     });
 });

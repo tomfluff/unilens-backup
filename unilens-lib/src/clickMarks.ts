@@ -151,7 +151,8 @@ export function markPoint(p: Place): { x: number; y: number } | null {
 /** what was clicked, if it can be outlined: on the page, and a thing, not a whole
  *  section (as the chat's place entries decide) */
 export function markBox(p: Place): DOMRect | null {
-    if (!p.el?.isConnected) return null;
+    // a box drawn with Alt+drag: its element is only the one at its middle
+    if (p.byRegion || !p.el?.isConnected) return null;
     const r = p.el.getBoundingClientRect();
     if (!r.width && !r.height) return null;
     if (r.width > window.innerWidth || r.height > window.innerHeight / 2)
